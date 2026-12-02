@@ -89,7 +89,15 @@ final class LiquidGlass {
     private static final float LIGHT_X = -0.4472f;
     private static final float LIGHT_Y = -0.8944f;
 
+    private static final String SYSTEM_GLASS_PROP = "persist.sys.penguin.liquid_glass";
+    private static final String SYSTEM_GLASS_STYLE_PROP = "persist.sys.penguin.liquid_glass_style";
+    private static final long PROP_CACHE_MS = 500L;
+
     private static Boolean supported;
+    private static java.lang.reflect.Method sysPropGet;
+    private static boolean sysPropResolved;
+    private static long lastSysCheckMs;
+    private static boolean cachedSystemIosGlass;
 
     private final RuntimeShader shader;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -100,6 +108,46 @@ final class LiquidGlass {
         this.shader = shader;
         this.density = density;
         paint.setShader(shader);
+    }
+
+    /**
+     * True when the compositor (SurfaceFlinger RenderEngine) is already rendering system-wide iOS
+     * Liquid Glass refraction + specular rim on this blur region; skip our duplicate AGSL bezel so
+     * the edges never double up or darken over the real optical rim.
+     */
+    private static boolean systemIosGlassActive() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastSysCheckMs < PROP_CACHE_MS) {
+            return cachedSystemIosGlass;
+        }
+        lastSysCheckMs = now;
+        if (!sysPropResolved) {
+            sysPropResolved = true;
+            try {
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                sysPropGet = sp.getMethod("get", String.class, String.class);
+            } catch (Throwable ignored) {
+                sysPropGet = null;
+            }
+        }
+        if (sysPropGet == null) {
+            cachedSystemIosGlass = false;
+            return false;
+        }
+        try {
+            String on = (String) sysPropGet.invoke(null, SYSTEM_GLASS_PROP, "");
+            boolean enabled = "1".equals(on) || "true".equals(on);
+            if (!enabled) {
+                cachedSystemIosGlass = false;
+                return false;
+            }
+            String style = (String) sysPropGet.invoke(null, SYSTEM_GLASS_STYLE_PROP, "");
+            cachedSystemIosGlass = !"cos".equals(style);
+            return cachedSystemIosGlass;
+        } catch (Throwable ignored) {
+            cachedSystemIosGlass = false;
+            return false;
+        }
     }
 
     /** Returns null if AGSL is unavailable or the shader fails to compile. */
@@ -121,6 +169,7 @@ final class LiquidGlass {
      * RuntimeShader only works on a hardware canvas; software canvases are skipped.
      */
     void draw(Canvas canvas, RectF rect, float radius, float alpha) {
+        if (systemIosGlassActive()) return;
         if (alpha <= 0.003f || rect.width() < 2f || rect.height() < 2f) return;
         if (!canvas.isHardwareAccelerated()) return;
         float r = Math.min(radius, Math.min(rect.width(), rect.height()) / 2f);
