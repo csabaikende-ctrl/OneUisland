@@ -95,7 +95,7 @@ final class AudioLevels {
             int[] range = Visualizer.getCaptureSizeRange();
             v.setCaptureSize(Math.max(range[0], Math.min(1024, range[1])));
             v.setScalingMode(Visualizer.SCALING_MODE_AS_PLAYED);
-            int rate = Math.min(Visualizer.getMaxCaptureRate(), 30_000);
+            int rate = Math.min(Visualizer.getMaxCaptureRate(), 20_000);
             v.setDataCaptureListener(new Visualizer.OnDataCaptureListener() {
                 @Override
                 public void onWaveFormDataCapture(Visualizer visualizer, byte[] waveform, int samplingRate) {

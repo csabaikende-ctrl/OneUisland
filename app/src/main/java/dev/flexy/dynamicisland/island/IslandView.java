@@ -148,8 +148,11 @@ public final class IslandView extends View implements Choreographer.FrameCallbac
     private final Spring bubbleExtra = new Spring(0f, 0.36f, 0.82f).setValueThreshold(0.3f);
     private final float[] waveLevel = new float[4];
     private float shade;
+    private static final long WAVE_ONLY_FRAME_MS = 50L;
     private long lastFrameNanos;
     private boolean frameScheduled;
+    private boolean waveFrameScheduled;
+    private boolean waveOnlySettled;
 
     private Mode mode = Mode.HIDDEN;
     private final List<IslandItem> items = new ArrayList<>();
@@ -1170,20 +1173,36 @@ public final class IslandView extends View implements Choreographer.FrameCallbac
 
     private void scheduleFrame() {
         if (host == null) return;
+        waveOnlySettled = false;
+        if (waveFrameScheduled) {
+            choreographer.removeFrameCallback(this);
+            waveFrameScheduled = false;
+        }
         if (!frameScheduled) {
             frameScheduled = true;
             choreographer.postFrameCallback(this);
         }
     }
 
+    private void scheduleWaveFrame() {
+        if (host == null) return;
+        if (!frameScheduled && !waveFrameScheduled) {
+            waveFrameScheduled = true;
+            choreographer.postFrameCallbackDelayed(this, WAVE_ONLY_FRAME_MS);
+        }
+    }
+
     @Override
     public void doFrame(long frameTimeNanos) {
         frameScheduled = false;
+        waveFrameScheduled = false;
         if (frozenByShade()) {
             lastFrameNanos = 0;
+            waveOnlySettled = false;
             return;
         }
-        float dt = lastFrameNanos == 0 ? 1f / 120f : (frameTimeNanos - lastFrameNanos) / 1e9f;
+        float rawDt = lastFrameNanos == 0 ? 1f / 120f : (frameTimeNanos - lastFrameNanos) / 1e9f;
+        float dt = Math.max(0f, Math.min(rawDt, 0.1f));
         lastFrameNanos = frameTimeNanos;
         long t = now();
 
@@ -1218,17 +1237,25 @@ public final class IslandView extends View implements Choreographer.FrameCallbac
         active |= mainIn != null && !mainIn.settled(t);
         active |= bubbleIn != null && !bubbleIn.settled(t);
         active |= stepContinuous(dt);
+        boolean waveActive = stepWaveContinuous(dt);
+        boolean pureWaveTick = !active && waveActive;
 
-        updateBlur();
+        if (!pureWaveTick || !waveOnlySettled) {
+            updateBlur();
+            notifyHost();
+        }
+        waveOnlySettled = pureWaveTick;
         updateRemote();
         boolean hidden = isFullyHidden();
         if (!hidden || !drawnHidden) invalidate();
         drawnHidden = hidden;
-        notifyHost();
         if (active && !hidden && !frozenByShade()) {
             scheduleFrame();
+        } else if (waveActive && !hidden && !frozenByShade()) {
+            scheduleWaveFrame();
         } else {
             lastFrameNanos = 0;
+            waveOnlySettled = false;
         }
     }
 
@@ -1327,14 +1354,10 @@ public final class IslandView extends View implements Choreographer.FrameCallbac
     private boolean stepContinuous(float dt) {
         if (visibleAlpha() <= 0.01f) return false;
         boolean need = false;
-        IslandItem waveItem = null;
         if (mainIn != null && mode == Mode.COMPACT) {
             IslandItem it = mainIn.content.item;
-            if (it.trailing == IslandItem.Trailing.WAVEFORM) waveItem = it;
             need |= it.pulsingDot;
         }
-        IslandItem detailed = detailedBubbleItem();
-        if (waveItem == null && detailed != null && detailed.trailing == IslandItem.Trailing.WAVEFORM) waveItem = detailed;
         if (mainIn != null) need |= runningStopwatch(mainIn.content.item);
         long upNow = SystemClock.uptimeMillis();
         if (mainIn != null) need |= upNow < mainIn.content.item.animatedUntil;
@@ -1360,32 +1383,44 @@ public final class IslandView extends View implements Choreographer.FrameCallbac
             MediaFx fx = mediaFxByKey.get(bubbleIn.content.item.key);
             need |= fx != null && fx.animating(now());
         }
-        if (waveItem != null) {
-            AudioLevels audio = host.audio();
-            boolean live = waveItem.playing && audio != null && audio.isLive();
-            float k = 1f - (float) Math.exp(-dt / 0.09f);
-            for (int i = 0; i < waveBars.length; i++) {
-                Spring bar = waveBars[i];
-                if (live) {
-                    float raw = audio.level(BAND_ORDER[i]);
-                    if (i == waveBars.length - 1) raw = Math.max(raw, audio.level(4));
-                    waveLevel[i] += (raw - waveLevel[i]) * k;
-                    float target = 0.10f + 0.90f * waveLevel[i];
-                    if (target > bar.value()) bar.animateTo(target, 0.13f, 0.85f);
-                    else bar.animateTo(target, 0.30f, 1f);
-                } else if (waveItem.playing) {
-                    if (bar.isAtRest() || Math.abs(bar.value() - bar.target()) < 0.05f) {
-                        bar.animateTo(0.2f + random.nextFloat() * 0.45f, 0.32f + random.nextFloat() * 0.14f, 0.95f);
-                    }
-                } else {
-                    bar.animateTo(0.15f, 0.3f, 0.95f);
-                }
-                if (!live) waveLevel[i] += (bar.value() - waveLevel[i]) * k;
-                need |= bar.step(dt);
-            }
-            need |= waveItem.playing;
-        }
         return need;
+    }
+
+    private boolean stepWaveContinuous(float dt) {
+        if (visibleAlpha() <= 0.01f) return false;
+        IslandItem waveItem = null;
+        if (mainIn != null && mode == Mode.COMPACT) {
+            IslandItem it = mainIn.content.item;
+            if (it.trailing == IslandItem.Trailing.WAVEFORM) waveItem = it;
+        }
+        IslandItem detailed = detailedBubbleItem();
+        if (waveItem == null && detailed != null && detailed.trailing == IslandItem.Trailing.WAVEFORM) waveItem = detailed;
+        if (waveItem == null) return false;
+
+        boolean need = false;
+        AudioLevels audio = host.audio();
+        boolean live = waveItem.playing && audio != null && audio.isLive();
+        float k = 1f - (float) Math.exp(-dt / 0.09f);
+        for (int i = 0; i < waveBars.length; i++) {
+            Spring bar = waveBars[i];
+            if (live) {
+                float raw = audio.level(BAND_ORDER[i]);
+                if (i == waveBars.length - 1) raw = Math.max(raw, audio.level(4));
+                waveLevel[i] += (raw - waveLevel[i]) * k;
+                float target = 0.10f + 0.90f * waveLevel[i];
+                if (target > bar.value()) bar.animateTo(target, 0.13f, 0.85f);
+                else bar.animateTo(target, 0.30f, 1f);
+            } else if (waveItem.playing) {
+                if (bar.isAtRest() || Math.abs(bar.value() - bar.target()) < 0.05f) {
+                    bar.animateTo(0.2f + random.nextFloat() * 0.45f, 0.32f + random.nextFloat() * 0.14f, 0.95f);
+                }
+            } else {
+                bar.animateTo(0.15f, 0.3f, 0.95f);
+            }
+            if (!live) waveLevel[i] += (bar.value() - waveLevel[i]) * k;
+            need |= bar.step(dt);
+        }
+        return need || waveItem.playing;
     }
 
     private static final int[] BAND_ORDER = {2, 0, 1, 3};
@@ -1583,6 +1618,8 @@ public final class IslandView extends View implements Choreographer.FrameCallbac
         super.onDetachedFromWindow();
         choreographer.removeFrameCallback(this);
         frameScheduled = false;
+        waveFrameScheduled = false;
+        waveOnlySettled = false;
         lastFrameNanos = 0;
         removeCallbacks(secondTick);
         tickPosted = false;

@@ -180,6 +180,11 @@ final class BlurLayer extends FrameLayout implements IslandView.BlurSink {
         private float corner = -1f;
         private int radius = RADIUS;
         private int appliedRadius = -1;
+        private int lastL = Integer.MIN_VALUE;
+        private int lastT;
+        private int lastR;
+        private int lastB;
+        private float lastViewAlpha = -1f;
 
         Slot(Context c) {
             super(c);
@@ -192,20 +197,57 @@ final class BlurLayer extends FrameLayout implements IslandView.BlurSink {
                 hide();
                 return;
             }
-            setLeftTopRightBottom(Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom));
-            setAlpha(Math.max(PARKED_ALPHA, alpha));
-            if (isSupported()) applyBlur(c);
+            int l = Math.round(r.left);
+            int t = Math.round(r.top);
+            int ri = Math.round(r.right);
+            int b = Math.round(r.bottom);
+            float va = Math.max(PARKED_ALPHA, alpha);
+            boolean boundsChanged = l != lastL || t != lastT || ri != lastR || b != lastB;
+            boolean alphaChanged = Math.abs(va - lastViewAlpha) >= 0.001f;
+            boolean blurChanged = !blurSet || appliedRadius != radius || Math.abs(c - corner) >= 1f;
+            boolean visChanged = getVisibility() != VISIBLE;
+
+            if (boundsChanged) {
+                setLeftTopRightBottom(l, t, ri, b);
+                lastL = l;
+                lastT = t;
+                lastR = ri;
+                lastB = b;
+            }
+            if (alphaChanged) {
+                setAlpha(va);
+                lastViewAlpha = va;
+            }
+            if (isSupported() && blurChanged) applyBlur(c);
             setBlurAlpha(alpha);
-            if (getVisibility() != VISIBLE) setVisibility(VISIBLE);
-            invalidate();
+            if (visChanged) setVisibility(VISIBLE);
+            if (boundsChanged || alphaChanged || blurChanged || visChanged || (painter != null && owner != null)) {
+                invalidate();
+            }
         }
 
         void park() {
-            setLeftTopRightBottom(0, 0, 2, 2);
-            setAlpha(PARKED_ALPHA);
-            if (isSupported()) applyBlur(1f);
+            boolean boundsChanged = lastL != 0 || lastT != 0 || lastR != 2 || lastB != 2;
+            boolean alphaChanged = Math.abs(PARKED_ALPHA - lastViewAlpha) >= 0.0001f;
+            boolean blurChanged = !blurSet || appliedRadius != radius || Math.abs(1f - corner) >= 1f;
+            boolean visChanged = getVisibility() != VISIBLE;
+            if (!boundsChanged && !alphaChanged && !blurChanged && !visChanged && aospAlpha == 0) {
+                return;
+            }
+            if (boundsChanged) {
+                setLeftTopRightBottom(0, 0, 2, 2);
+                lastL = 0;
+                lastT = 0;
+                lastR = 2;
+                lastB = 2;
+            }
+            if (alphaChanged) {
+                setAlpha(PARKED_ALPHA);
+                lastViewAlpha = PARKED_ALPHA;
+            }
+            if (isSupported() && blurChanged) applyBlur(1f);
             setBlurAlpha(0f);
-            if (getVisibility() != VISIBLE) setVisibility(VISIBLE);
+            if (visChanged) setVisibility(VISIBLE);
             invalidate();
         }
 
